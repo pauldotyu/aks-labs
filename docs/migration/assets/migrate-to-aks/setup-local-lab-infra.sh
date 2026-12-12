@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # shfmt -i 2 -ci -w
-set -e
+set -euo pipefail
 
 # Requirements:
 # - Java 17 or 21
 # - Maven 3.8+
-# - Docker Desktop
+# - Docker or Podman (installed and running)
 # - kubectl
 
 ################################################################################
 FORK_URL=${1:-"https://github.com/spring-projects/spring-petclinic"}
 PETCLINIC_DIR="spring-petclinic"
 POSTGRES_CONTAINER="petclinic-postgres"
+CONTAINER_ENGINE=""
 APP_PORT=8080
 ################################################################################
 
@@ -29,7 +30,7 @@ usage() {
 
 checkDependencies() {
   # check if the dependencies are installed
-  local _NEEDED="java mvn docker kubectl"
+  local _NEEDED="java mvn kubectl"
   local _DEP_FLAG="false"
 
   echo -e "Checking dependencies ...\n"
@@ -43,10 +44,27 @@ checkDependencies() {
     fi
   done
 
+  local engine
+  for engine in docker podman; do
+    if command -v "$engine" >/dev/null 2>&1 && "$engine" info >/dev/null 2>&1; then
+      CONTAINER_ENGINE="$engine"
+      break
+    fi
+  done
+
+  if [[ -z "${CONTAINER_ENGINE}" ]]; then
+    echo -e "\t Docker or Podman is not installed or is not running."
+    echo -e "\t Install and start one of them, then rerun this script."
+    echo -e "\t For Podman on macOS or Windows, run: podman machine start"
+    _DEP_FLAG=true
+  fi
+
   if [[ "${_DEP_FLAG}" == "true" ]]; then
-    echo -e "\nDependencies missing. Please fix that before proceeding"
+    echo -e "\nDependencies missing or unavailable. Please fix that before proceeding"
     exit 1
   fi
+
+  echo "Using container engine: ${CONTAINER_ENGINE}"
 }
 
 printHeader() {
@@ -89,25 +107,25 @@ createSymlink() {
 setupPostgresql() {
   echo "Starting PostgreSQL container..."
   
-  if docker ps -a --format "table {{.Names}}" | grep -q "^${POSTGRES_CONTAINER}$"; then
+  if "${CONTAINER_ENGINE}" ps -a --format "{{.Names}}" | grep -Fx "${POSTGRES_CONTAINER}" >/dev/null; then
     echo "PostgreSQL container already exists. Checking if it's running..."
-    if docker ps --format "table {{.Names}}" | grep -q "^${POSTGRES_CONTAINER}$"; then
+    if "${CONTAINER_ENGINE}" ps --format "{{.Names}}" | grep -Fx "${POSTGRES_CONTAINER}" >/dev/null; then
       echo "PostgreSQL container is already running!"
     else
       echo "Starting existing PostgreSQL container..."
-      docker start "${POSTGRES_CONTAINER}"
+      "${CONTAINER_ENGINE}" start "${POSTGRES_CONTAINER}"
       echo "Waiting for PostgreSQL to be ready..."
       sleep 10
       echo "PostgreSQL container is now running!"
     fi
   else
     echo "Creating new PostgreSQL container..."
-    docker run --name "${POSTGRES_CONTAINER}" \
+    "${CONTAINER_ENGINE}" run --name "${POSTGRES_CONTAINER}" \
       -e POSTGRES_DB=petclinic \
       -e POSTGRES_USER=petclinic \
       -e POSTGRES_PASSWORD=petclinic \
       -p 5432:5432 \
-      -d postgres:15
+      -d docker.io/library/postgres:15
     
     echo "Waiting for PostgreSQL to be ready..."
     sleep 15
@@ -197,13 +215,13 @@ printCompletionMessage() {
   echo ""
   echo "To clean up local resources:"
   echo "   # Stop and remove PostgreSQL container:"
-  echo "   docker stop ${POSTGRES_CONTAINER} && docker rm ${POSTGRES_CONTAINER}"
+  echo "   ${CONTAINER_ENGINE} stop ${POSTGRES_CONTAINER} && ${CONTAINER_ENGINE} rm ${POSTGRES_CONTAINER}"
   echo "   # Stop the Spring Boot application:"
   echo "   kill \$APP_PID"
   echo "   # Remove the symlink:"
   echo "   rm src"
   echo "   # Or stop all containers:"
-  echo "   docker stop \$(docker ps -q)"
+  echo "   ${CONTAINER_ENGINE} stop \$(${CONTAINER_ENGINE} ps -q)"
   echo ""
   echo "Let's get to modernizing!"
 }
